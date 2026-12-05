@@ -11,6 +11,7 @@ import providers
 from config import (
     API_VERSION, PORT, BIND_HOST, CORS_ORIGINS, REQUEST_TIMEOUT,
 )
+
 from routes import router
 
 
@@ -21,6 +22,7 @@ DASHBOARD_PATH = Path(__file__).parent / "api_dashboard.html"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state.client = httpx.AsyncClient(
+        http2=True,
         timeout=httpx.Timeout(REQUEST_TIMEOUT, connect=10.0),
         limits=httpx.Limits(
             max_connections=50,
