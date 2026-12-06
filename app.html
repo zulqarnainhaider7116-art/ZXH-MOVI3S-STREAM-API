@@ -2311,6 +2311,8 @@ async function openPlayer(slug, se, ep) {
 
     const buildProxyUrl = (res) =>
       `/api/stream/${encodeURIComponent(sid)}/proxy?${qs({ detail_path: slug, se: playedSe, ep: playedEp, res })}`;
+    const sourceForQuality = (res) => sources.find(s => String(s.resolution || 'best') === String(res)) || sources[0];
+    let directFallbackAttempted = false;
 
     if (hlsUrl) {
       if (window.Hls && Hls.isSupported()) {
@@ -2369,6 +2371,7 @@ async function openPlayer(slug, se, ep) {
       if (dashPlayer) { dashPlayer.reset(); dashPlayer = null; }
       const t = video.currentTime;
       const wasPlaying = !video.paused;
+      directFallbackAttempted = false;
       video.src = buildProxyUrl(newRes);
       video.load();
       video.addEventListener('loadedmetadata', () => {
@@ -2425,10 +2428,22 @@ async function openPlayer(slug, se, ep) {
     });
 
     video.addEventListener('error', () => {
+      if (!hlsUrl && !dashUrl && !directFallbackAttempted && video.currentSrc.includes('/proxy')) {
+        const selectedRes = qualitySel?.value || best;
+        const directSource = sourceForQuality(selectedRes);
+        if (directSource?.url && /^https:\/\//i.test(directSource.url)) {
+          directFallbackAttempted = true;
+          video.removeAttribute('crossorigin');
+          video.src = directSource.url;
+          video.load();
+          video.play().catch(() => {});
+          return;
+        }
+      }
       container.querySelector('.error, .loading')?.remove();
       const err = document.createElement('div');
       err.className = 'error';
-      err.textContent = 'Stream failed to load. Try a different quality or source.';
+      err.textContent = 'Stream failed to load. The provider did not deliver playable media for this source.';
       container.appendChild(err);
     });
 
