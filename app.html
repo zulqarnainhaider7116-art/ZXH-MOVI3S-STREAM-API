@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#07080c">
 <title>MovieBox</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script src="https://cdn.dashjs.org/v4.7.4/dash.all.min.js"></script>
 <style>
 :root {
   --bg: #07080c;
@@ -2226,7 +2228,16 @@ async function openPlayer(slug, se, ep) {
       api(`/api/stream/${encodeURIComponent(sid)}/captions`, { detail_path: slug, se, ep }).catch(() => ({ captions: [] })),
     ]);
 
-    if (!stream.has_resource || !stream.sources || !stream.sources.length) {
+    const sources = [...(stream.sources || [])].sort((a, b) =>
+      (parseInt(b.resolution) || 0) - (parseInt(a.resolution) || 0));
+    const manifestUrl = (item) => typeof item === 'string' ? item :
+      (item?.url || item?.src || item?.playUrl || item?.manifestUrl || '');
+    const hlsUrl = (stream.hls || []).map(manifestUrl).find(u =>
+      /^https:\/\//i.test(u) && /\.m3u8(?:$|[?#])/i.test(u)) || '';
+    const dashUrl = (stream.dash || []).map(manifestUrl).find(u =>
+      /^https:\/\//i.test(u) && /\.mpd(?:$|[?#])/i.test(u)) || '';
+
+    if (!stream.has_resource || (!sources.length && !hlsUrl && !dashUrl)) {
       overlay.querySelector('.player-container').innerHTML = `
         <button class="player-close">✕</button>
         <div class="error" style="margin:20px">
@@ -2240,9 +2251,7 @@ async function openPlayer(slug, se, ep) {
       return;
     }
 
-    const sources = [...stream.sources].sort((a, b) =>
-      (parseInt(b.resolution) || 0) - (parseInt(a.resolution) || 0));
-    const best = sources[0].resolution || 'best';
+    const best = sources[0]?.resolution || 'best';
 
     const playedSe = stream.se != null ? stream.se : se;
     const playedEp = stream.ep != null ? stream.ep : ep;
@@ -2262,9 +2271,9 @@ async function openPlayer(slug, se, ep) {
         </div>
         <div class="player-controls">
           ${episodes.length > 1 ? `<button class="player-select ep-nav ep-prev"${hasPrev ? '' : ' disabled'}>‹ Prev</button>` : ''}
-          <select class="player-select quality-select" title="Quality">
+          ${sources.length ? `<select class="player-select quality-select" title="Quality">
             ${sources.map(s => `<option value="${esc(s.resolution || 'best')}"${s.resolution === best ? ' selected' : ''}>${esc(s.resolution || 'best')}</option>`).join('')}
-          </select>
+          </select>` : ''}
           ${captions.captions && captions.captions.length
             ? `<select class="player-select sub-select" title="Subtitles">
                 <option value="-1">Subtitles off</option>
@@ -2279,6 +2288,9 @@ async function openPlayer(slug, se, ep) {
 
     const video = container.querySelector('.player-video');
     const qualitySel = container.querySelector('.quality-select');
+    let hlsPlayer = null;
+    let dashPlayer = null;
+    if (qualitySel && (hlsUrl || dashUrl)) qualitySel.hidden = true;
     const subSel = container.querySelector('.sub-select');
     const resumeToast = container.querySelector('.resume-toast');
     const prevBtn = container.querySelector('.ep-prev');
@@ -2300,7 +2312,16 @@ async function openPlayer(slug, se, ep) {
     const buildProxyUrl = (res) =>
       `/api/stream/${encodeURIComponent(sid)}/proxy?${qs({ detail_path: slug, se: playedSe, ep: playedEp, res })}`;
 
-    video.src = buildProxyUrl(best);
+    if (hlsUrl) {
+      if (window.Hls && Hls.isSupported()) {
+        hlsPlayer = new Hls(); hlsPlayer.loadSource(hlsUrl); hlsPlayer.attachMedia(video);
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = hlsUrl;
+      } else { throw new Error('This browser cannot play the supplied HLS manifest.'); }
+    } else if (dashUrl) {
+      if (!window.dashjs) throw new Error('DASH playback library did not load.');
+      dashPlayer = dashjs.MediaPlayer().create(); dashPlayer.initialize(video, dashUrl, true);
+    } else { video.src = buildProxyUrl(best); }
 
     if (captions.captions && captions.captions.length) {
       for (const c of captions.captions) {
@@ -2342,8 +2363,10 @@ async function openPlayer(slug, se, ep) {
       };
     }
 
-    qualitySel.onchange = (e) => {
+    if (qualitySel) qualitySel.onchange = (e) => {
       const newRes = e.target.value;
+      if (hlsPlayer) { hlsPlayer.destroy(); hlsPlayer = null; }
+      if (dashPlayer) { dashPlayer.reset(); dashPlayer = null; }
       const t = video.currentTime;
       const wasPlaying = !video.paused;
       video.src = buildProxyUrl(newRes);
@@ -2431,7 +2454,7 @@ async function openPlayer(slug, se, ep) {
     const closeBtn = container.querySelector('.player-close');
     closeBtn.onclick = () => { persist(true); close(); };
 
-    playerState = { overlay, video, persist };
+    playerState = { overlay, video, persist, destroy: () => { if (hlsPlayer) hlsPlayer.destroy(); if (dashPlayer) dashPlayer.reset(); } };
   } catch (e) {
     overlay.querySelector('.player-container').innerHTML = `
       <button class="player-close">✕</button>
@@ -2445,6 +2468,7 @@ function closePlayer() {
   if (playerState) {
     try { playerState.persist(true); } catch {}
     try { playerState.video.pause(); } catch {}
+    try { playerState.destroy?.(); } catch {}
     playerState = null;
   }
   document.querySelectorAll('.player-overlay').forEach(n => n.remove());
