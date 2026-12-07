@@ -77,9 +77,13 @@ async def proxy_stream(
     if not stream_url:
         raise HTTPException(502, detail="Selected source has no URL")
 
-    # Preserve the per-source headers returned by the tested Web CDN resolver.
-    # Only forward media-request headers; never pass hop-by-hop or host-control headers.
-    req_headers = {**PLAYER_HEADERS}
+    # Use media-request headers, not browser API-fetch headers.
+    # The latter advertise JSON/CORS fetch semantics and can trigger CDN rejection.
+    req_headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": stream.get("referer") or "https://moviebox.ph/",
+        "Accept": "*/*",
+    }
     source_headers = picked.get("headers") or {}
     allowed_headers = {
         "user-agent": "User-Agent",
