@@ -1,7 +1,7 @@
 import re
 
-_TS_RE = re.compile(r"^(\\d{1,2}:\\d{2}:\\d{2}),(\\d{3})\\s*-->\\s*(\\d{1,2}:\\d{2}:\\d{2}),(\\d{3})(.*)$")
-_INDEX_RE = re.compile(r"^\\d+$")
+_TS_RE = re.compile(r"^(\d{1,2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}),(\d{3})(.*)$")
+_INDEX_RE = re.compile(r"^\d+$")
 
 
 def normalize_banner_item(item: dict) -> dict | None:
@@ -30,9 +30,9 @@ def normalize_subject_item(sub: dict) -> dict | None:
 
 
 def srt_to_vtt(srt: str) -> str:
-    text = srt.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    text = srt.replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = ["WEBVTT", ""]
-    for line in text.split("\\n"):
+    for line in text.split("\n"):
         stripped = line.strip()
         if _INDEX_RE.match(stripped):
             continue
@@ -47,12 +47,12 @@ def srt_to_vtt(srt: str) -> str:
         out.append(line)
     while out and out[-1] == "":
         out.pop()
-    return "\\n".join(out) + "\\n"
+    return "\n".join(out) + "\n"
 
 
 def _quality_value(stream: dict) -> int:
     raw = stream.get("quality") or stream.get("resolutions") or stream.get("resolution") or 0
-    match = re.search(r"(\\d+)", str(raw))
+    match = re.search(r"(\d+)", str(raw))
     return int(match.group(1)) if match else 0
 
 
@@ -72,7 +72,7 @@ def pick_mp4_stream(streams: list, res: str) -> dict | None:
     if not candidates:
         return None
 
-    # The Termux verification confirmed Web CDN MP4 as the playable path.
+    # Termux testing confirmed Web CDN MP4 as the playable path.
     web_cdn = [s for s in candidates if str(s.get("source") or "").lower().startswith("web cdn")]
     if web_cdn:
         candidates = web_cdn
