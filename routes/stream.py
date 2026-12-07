@@ -16,7 +16,8 @@ async def get_stream_sources(subject_id: str, detail_path: str, se: int = 1, ep:
     has_resource = data.get("hasResource", False)
     streams = [
         {
-            "resolution": f"{s.get('resolutions')}p" if s.get("resolutions") else None,
+            "resolution": s.get("quality") or (f"{s.get('resolutions')}p" if s.get("resolutions") else None),
+            "source": s.get("source"),
             "format": s.get("format"),
             "url": s.get("url"),
             "size": s.get("size"),
@@ -76,7 +77,23 @@ async def proxy_stream(
     if not stream_url:
         raise HTTPException(502, detail="Selected source has no URL")
 
-    req_headers = {**PLAYER_HEADERS, "Referer": stream["referer"]}
+    # Preserve the per-source headers returned by the tested Web CDN resolver.
+    # Only forward media-request headers; never pass hop-by-hop or host-control headers.
+    req_headers = {**PLAYER_HEADERS}
+    source_headers = picked.get("headers") or {}
+    allowed_headers = {
+        "user-agent": "User-Agent",
+        "referer": "Referer",
+        "origin": "Origin",
+        "accept": "Accept",
+        "accept-language": "Accept-Language",
+        "cookie": "Cookie",
+    }
+    for name, value in source_headers.items():
+        canonical = allowed_headers.get(str(name).lower())
+        if canonical and value is not None:
+            req_headers[canonical] = str(value)
+    req_headers.setdefault("Referer", stream["referer"])
     if (range_header := request.headers.get("range")):
         req_headers["Range"] = range_header
 
