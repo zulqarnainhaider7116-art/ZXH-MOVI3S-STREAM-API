@@ -3,6 +3,7 @@ import json
 import time
 import asyncio
 import httpx
+from urllib.parse import urlencode
 from fastapi import HTTPException
 from config import (
     API_BASE, DEFAULT_HOST, DEFAULT_HEADERS, PLAYER_HEADERS,
@@ -221,75 +222,126 @@ def build_player_referer(domain: str, detail_path: str, subject_id: str, se: int
     )
 
 
-async def _play_attempt(domain: str, subject_id: str, detail_path: str, se: int, ep: int) -> dict:
+async def _play_attempt(host: str, subject_id: str, detail_path: str, se: int, ep: int) -> dict:
     client = state.require_client()
-    referer = build_player_referer(domain, detail_path, subject_id, se, ep)
-    url = (
-        f"{API_BASE}/subject/play"
-        f"?subjectId={subject_id}&se={se}&ep={ep}&detailPath={detail_path}"
-        f"&host={DEFAULT_HOST}"
+    origin = f"https://{host}"
+    referer = (
+        f"{origin}/movies/{detail_path}"
+        f"?id={subject_id}&type=/movie/detail&detailSe={se}&detailEp={ep}&lang=en"
     )
-    token = await get_bearer_token(DEFAULT_HOST)
+    params = {
+        "subjectId": subject_id,
+        "se": se,
+        "ep": ep,
+        "detailPath": detail_path,
+        "streamSignType": 1,
+        "supportCodecs[hevc]": 1,
+        "supportCodecs[h264]": 1,
+        "host": host,
+    }
+    url = f"{API_BASE}/subject/play?{urlencode(params)}"
     headers = {
+        **DEFAULT_HEADERS,
         "User-Agent": PLAYER_HEADERS["User-Agent"],
         "Referer": referer,
+        "Accept": "application/json",
+        "x-client-info": '{"timezone":"Asia/Calcutta"}',
+        "x-request-lang": "en",
+        "x-vip-restrict": "0",
+        "x-no-high-risk-restrict": "0",
+        "x-source": "moviebox",
     }
+
+    token = await get_bearer_token(host)
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
     resp = await client.get(url, headers=headers)
+    if resp.status_code == 401:
+        state.bearer_tokens.pop(host, None)
+        token = await get_bearer_token(host)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+            resp = await client.get(url, headers=headers)
+
     if resp.status_code != 200:
-        raise HTTPException(502, f"player HTTP {resp.status_code}")
-    _capture_rotated_token(DEFAULT_HOST, resp)
+        raise HTTPException(502, f"play API host={host} HTTP {resp.status_code}")
+
+    _capture_rotated_token(host, resp)
     try:
         data = resp.json().get("data", {}) or {}
     except Exception:
-        raise HTTPException(502, "player non-JSON")
-    return {"domain": domain, "referer": referer, "data": data, "se": se, "ep": ep}
+        raise HTTPException(502, f"play API host={host} returned non-JSON")
+
+    # Match the tested Termux Web resolver: attach the origin headers needed
+    # by the MP4 CDN, and retain the original stream metadata for proxying.
+    media_headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": f"{origin}/",
+        "Origin": origin,
+    }
+    for item in data.get("streams", []) or []:
+        media_url = str(item.get("url") or "")
+        if not media_url:
+            continue
+        resolution = item.get("quality") or item.get("resolutions")
+        if resolution and not item.get("quality"):
+            item["quality"] = f"{resolution}p" if str(resolution).isdigit() else str(resolution)
+        if not item.get("format"):
+            item["format"] = "MP4" if ".mp4" in media_url.lower() else "MP4"
+        if not item.get("source"):
+            item["source"] = f"Web CDN ({origin})"
+        if "hakunaymatata.com" in media_url.lower() or ".mp4" in media_url.lower():
+            item["headers"] = {**media_headers, **(item.get("headers") or {})}
+
+    if (data.get("streams") or data.get("dash")) and not data.get("hasResource"):
+        data["hasResource"] = True
+
+    return {"domain": origin, "referer": f"{origin}/", "data": data, "se": se, "ep": ep}
 
 
 async def _resolve_stream_uncached(
     subject_id: str, detail_path: str, se: int, ep: int,
 ) -> dict:
-    last_error = "unknown"
-    for attempt in range(2):
+    last_error = "no provider returned a playable resource"
+    candidates = providers.ordered_candidates(DEFAULT_HOST, False)
+
+    for host in candidates:
         try:
-            domain = await get_player_domain(force_refresh=(attempt > 0))
-            result = await _play_attempt(domain, subject_id, detail_path, se, ep)
+            result = await _play_attempt(host, subject_id, detail_path, se, ep)
             has = result["data"].get("hasResource", False)
 
             if not has and se == 0 and ep == 0:
                 try:
-                    series = await _play_attempt(domain, subject_id, detail_path, 1, 1)
+                    series = await _play_attempt(host, subject_id, detail_path, 1, 1)
                     if series["data"].get("hasResource"):
                         series["resolved_se"] = 1
                         series["resolved_ep"] = 1
                         return series
-                except HTTPException:
-                    pass
+                except HTTPException as e:
+                    last_error = f"{host}: {e.detail}"
 
             if not has and (se != 0 or ep != 0):
                 try:
-                    movie = await _play_attempt(domain, subject_id, detail_path, 0, 0)
+                    movie = await _play_attempt(host, subject_id, detail_path, 0, 0)
                     if movie["data"].get("hasResource"):
                         movie["resolved_se"] = 0
                         movie["resolved_ep"] = 0
                         return movie
-                except HTTPException:
-                    pass
+                except HTTPException as e:
+                    last_error = f"{host}: {e.detail}"
 
-            result["resolved_se"] = se
-            result["resolved_ep"] = ep
-            return result
+            if has:
+                result["resolved_se"] = se
+                result["resolved_ep"] = ep
+                return result
+            last_error = f"{host}: API returned no resource"
         except HTTPException as e:
-            last_error = str(e.detail)
-            if attempt == 0:
-                continue
-            raise
+            last_error = f"{host}: {e.detail}"
+            continue
         except Exception as e:
-            last_error = str(e)
-            if attempt == 0:
-                continue
+            last_error = f"{host}: {type(e).__name__}: {e}"
+            continue
 
     raise HTTPException(502, f"Stream resolution failed: {last_error}")
 
