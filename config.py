@@ -3,7 +3,7 @@ from env_loader import load_environment
 
 load_environment()
 
-API_VERSION = "2.9.1"
+API_VERSION = "2.9.2"
 
 PORT = int(os.environ.get("PORT", "8000"))
 BIND_HOST = os.environ.get("MOVIEBOX_BIND_HOST", "127.0.0.1")
