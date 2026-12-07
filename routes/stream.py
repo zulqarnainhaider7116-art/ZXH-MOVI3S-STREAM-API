@@ -79,12 +79,8 @@ async def proxy_stream(
 
     # Preserve the per-source headers returned by the tested Web CDN resolver.
     # Only forward media-request headers; never pass hop-by-hop or host-control headers.
+    req_headers = {**PLAYER_HEADERS}
     source_headers = picked.get("headers") or {}
-    req_headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": stream.get("referer") or PLAYER_HEADERS.get("Referer", "https://moviebox.ph/"),
-        "Accept": "*/*",
-    }
     allowed_headers = {
         "user-agent": "User-Agent",
         "referer": "Referer",
